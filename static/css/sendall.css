@@ -104,6 +104,7 @@ input:focus, textarea:focus { outline: 2px solid var(--blue); outline-offset: -1
 .drop .i { margin-bottom: 4px; color: var(--blue); }
 .drop strong { color: var(--text); font-weight: 500; }
 .drop input { display: none; }
+@media (pointer: coarse) { .keys-only { display: none; } } /* no Ctrl+V on touch screens */
 
 .files { margin: 0; padding: 0; list-style: none; }
 .files li { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--border); font-size: 14px; }
@@ -120,7 +121,7 @@ input:focus, textarea:focus { outline: 2px solid var(--blue); outline-offset: -1
   border: 1px solid var(--border); border-radius: 10px; background: var(--surface); font: 600 30px var(--mono);
 }
 .digits span:nth-child(3) { margin-right: 10px; }
-.qr { display: block; width: 168px; height: 168px; margin: 0 auto; padding: 10px; border: 1px solid var(--border); border-radius: 12px; background: #fff; }
+.qr { display: block; width: 168px; height: 168px; margin-left: auto; margin-right: auto; padding: 10px; border: 1px solid var(--border); border-radius: 12px; background: #fff; }
 
 .bar { position: relative; height: 6px; overflow: hidden; border-radius: 99px; background: var(--surface); }
 .bar > div { width: 0; height: 100%; border-radius: 99px; background: var(--blue); }

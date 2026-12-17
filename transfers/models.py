@@ -65,6 +65,9 @@ class Session(models.Model):
     @classmethod
     def open(cls, sender_channel, sender_ip=None):
         minutes = settings.SENDALL["CODE_MINUTES"]
+        # Keep only recent history: old rows (with their IP addresses) go away, and so do
+        # sessions left "in progress" by a restart, which would otherwise hold their code forever.
+        cls.objects.filter(created_at__lt=timezone.now() - timedelta(days=settings.SENDALL["KEEP_DAYS"])).delete()
         for _ in range(100):
             code = generate_code()
             if not cls.objects.live().filter(code=code).exists():

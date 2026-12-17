@@ -142,6 +142,8 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 SENDALL = {
     # How long a code waits for the receiver.
     "CODE_MINUTES": 10,
+    # Days of transfer stats kept (counts, sizes, IPs; never file names or contents).
+    "KEEP_DAYS": 7,
     # Wrong codes allowed per IP before blocking for CODE_MINUTES.
     "MAX_CODE_ATTEMPTS": 20,
     # Servers that help two browsers find each other. Add your own TURN server

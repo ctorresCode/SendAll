@@ -24,6 +24,18 @@ async def recv(ws):
     return json.loads(await ws.receive_from(timeout=2))
 
 
+class HistoryTests(TestCase):
+    def test_old_sessions_are_deleted(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        stuck = Session.open("x")  # left "transferring" by a restart
+        Session.objects.filter(pk=stuck.pk).update(
+            status=Session.TRANSFERRING, sender_ip="1.2.3.4", created_at=timezone.now() - timedelta(days=8))
+        fresh = Session.open("y")
+        self.assertFalse(Session.objects.filter(pk=stuck.pk).exists())
+        self.assertTrue(Session.objects.filter(pk=fresh.pk).exists())
+
+
 class PageTests(TestCase):
     def test_pages(self):
         r = self.client.get(reverse("transfers:home"))

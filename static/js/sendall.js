@@ -134,11 +134,11 @@
       fill.style.width = shown + "%";
       raf = shown === target ? 0 : requestAnimationFrame(frame);
     };
-    const set = (bytes, tot) => {
+    const set = (bytes, tot, finished = false) => {
       total = tot;
-      if (!bytes) { started = 0; shown = target = 0; fill.style.width = "0%"; speed.textContent = ""; }
+      if (!bytes && !finished) { started = 0; shown = target = 0; fill.style.width = "0%"; speed.textContent = ""; }
       else if (!started) started = performance.now();
-      bar.classList.toggle("waiting", !bytes);
+      bar.classList.toggle("waiting", !bytes && !finished);
       target = tot ? Math.min(100, bytes / tot * 100) : 100;
       if (!raf) raf = requestAnimationFrame(frame);
       const now = performance.now();
@@ -151,7 +151,7 @@
         speed.textContent = `${human(rate)}/s, ${duration((tot - bytes) / rate)} left`;
       } else if (bytes >= tot) speed.textContent = "";
     };
-    set.finish = () => new Promise((resolve) => { set(total, total); setTimeout(resolve, 700); });
+    set.finish = () => new Promise((resolve) => { set(total, total, true); setTimeout(resolve, 700); });
     return set;
   };
 
@@ -413,7 +413,9 @@
         const m = JSON.parse(e.data);
         if (m.t === "ack") onAck(m.n);
       };
-      dc.onclose = () => { if (running && pc === peer) fail("Connection to the receiver lost."); };
+      // If the receiver closed their page, "peer-left" follows in a moment and puts the
+      // code back to waiting; only a channel that drops on its own is an error.
+      dc.onclose = () => setTimeout(() => { if (running && pc === peer) fail("Connection to the receiver lost."); }, 2000);
       try {
         await peer.setLocalDescription(await peer.createOffer());
         sig({ t: "offer", sdp: peer.localDescription });
@@ -539,7 +541,10 @@
           meEl.innerHTML = "You're <b></b>";
           $("b", meEl).textContent = m.name;
         } else if (m.t === "join") { peers.set(m.peer.id, m.peer); paintPeers(); }
-        else if (m.t === "leave") { peers.delete(m.id); paintPeers(); }
+        else if (m.t === "leave") {
+          if (incoming?.from === m.id) closeInvite(); // the sender went away, the code is gone
+          peers.delete(m.id); paintPeers();
+        }
         else if (m.t === "msg") onNearby(m.from, m.msg);
         else if (m.t === "replaced") paused = true; // another tab of this device took over
       };
@@ -568,10 +573,11 @@
         incoming = { from, code: msg.code };
         $("#invite-avatar").innerHTML = icon(deviceIcon(peer.device), 28);
         $("#invite-title").textContent = `${peer.name} wants to send you`;
-        const what = msg.files
-          ? (msg.files > 1 ? `${msg.first} and ${msg.files - 1} more` : msg.first) + `, ${human(msg.size || 0)}`
+        const count = Math.max(0, parseInt(msg.files, 10) || 0), first = String(msg.first || "a file");
+        const what = count
+          ? (count > 1 ? `${first} and ${count - 1} more` : first) + `, ${human(Number(msg.size) || 0)}`
           : "A message";
-        $("#invite-what").textContent = what + (msg.files && msg.message ? ", with a message" : "");
+        $("#invite-what").textContent = what + (count && msg.message ? ", with a message" : "");
         show(inviteEl);
         $("#invite-accept").focus();
       } else if (msg.t === "cancel" && incoming?.from === from) {
