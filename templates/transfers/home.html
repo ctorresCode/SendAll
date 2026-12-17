@@ -1,14 +1,14 @@
-﻿{% extends "base.html" %}
+{% extends "base.html" %}
 {% load sendall_extras %}
 {% block content %}
 <div class="col">
   <div class="card">
     <div class="tabs" role="tablist">
-      <button type="button" role="tab" data-tab="send" aria-selected="true">Send</button>
-      <button type="button" role="tab" data-tab="receive" aria-selected="false">Receive</button>
+      <button type="button" role="tab" data-tab="send" data-href="{% url 'transfers:send' %}" aria-selected="{% if tab == 'send' %}true{% else %}false{% endif %}">Send</button>
+      <button type="button" role="tab" data-tab="receive" data-href="{% url 'transfers:receive' %}" aria-selected="{% if tab == 'receive' %}true{% else %}false{% endif %}">Receive</button>
     </div>
 
-    <form id="send" class="stack" novalidate>
+    <form id="send" class="stack{% if tab != 'send' %} hidden{% endif %}" novalidate>
       <div class="alert error hidden"></div>
       <div class="drop" role="button" tabindex="0">
         {% icon "upload" 24 %}
@@ -77,7 +77,7 @@
       </div>
     </div>
 
-    <form id="receive" class="stack hidden" method="get" action="{% url 'transfers:receive' %}">
+    <form id="receive" class="stack{% if tab != 'receive' %} hidden{% endif %}" method="get" action="{% url 'transfers:receive' %}">
       <label for="code" class="muted" style="font-weight:400">Enter the 6-digit code</label>
       <input type="text" id="code" name="code" class="code-input" placeholder="000000" inputmode="numeric" autocomplete="one-time-code" maxlength="6">
       <button type="submit" class="btn btn-lg">Receive</button>

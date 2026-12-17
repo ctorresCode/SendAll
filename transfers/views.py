@@ -10,15 +10,17 @@ from django.views.decorators.cache import cache_control
 from django.views.decorators.http import require_GET
 
 
-def home(request):
-    return render(request, "transfers/home.html")
+def home(request, tab="send"):
+    return render(request, "transfers/home.html", {"tab": tab})
 
 
 def receive(request):
-    """Form on the home page posts here; the code page does the rest."""
-    code = "".join(c for c in request.GET.get("code", "") if c.isdigit())
+    """/receive shows the code form; submitting it lands on the code page."""
+    if "code" not in request.GET:
+        return home(request, tab="receive")
+    code = "".join(c for c in request.GET["code"] if c.isdigit())
     if len(code) != 6:
-        return redirect(reverse("transfers:home") + "#receive")
+        return redirect("transfers:receive")
     return redirect("transfers:by_code", code=code)
 
 

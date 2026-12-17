@@ -48,8 +48,14 @@
     show($("#" + t.dataset.tab), on);
     if (on && id === "receive") $("#receive .code-input")?.focus();
   });
-  tabs.forEach((t) => t.addEventListener("click", () => { selectTab(t.dataset.tab); history.replaceState(null, "", "#" + t.dataset.tab); }));
-  if (tabs.length && location.hash === "#receive") selectTab("receive");
+  // Tabs switch in place; the address follows (/send, /receive).
+  const openTab = (id) => {
+    selectTab(id);
+    const t = tabs.find((x) => x.dataset.tab === id);
+    if (t && location.pathname !== t.dataset.href) history.replaceState(null, "", t.dataset.href);
+  };
+  tabs.forEach((t) => t.addEventListener("click", () => openTab(t.dataset.tab)));
+  if (tabs.length && ["#send", "#receive"].includes(location.hash)) openTab(location.hash.slice(1)); // old links
 
   $$(".code-input").forEach((input) => input.addEventListener("input", () => {
     input.value = input.value.replace(/\D/g, "").slice(0, 6);
@@ -162,7 +168,7 @@
     const dropOverlay = $("#drop-overlay");
     let dragDepth = 0;
     const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes("Files");
-    const toSendTab = () => { selectTab("send"); history.replaceState(null, "", "#send"); };
+    const toSendTab = () => openTab("send");
     document.addEventListener("dragenter", (e) => {
       if (state !== "idle" || !hasFiles(e)) return;
       dragDepth++;

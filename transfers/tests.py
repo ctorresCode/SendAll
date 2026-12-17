@@ -29,8 +29,15 @@ class PageTests(TestCase):
         r = self.client.get(reverse("transfers:home"))
         self.assertContains(r, "Send<b>All</b>")
         self.assertContains(self.client.get("/123456/"), 'data-code="123456"')
-        self.assertRedirects(self.client.get("/receive/?code=12 34 56"), "/123456/", fetch_redirect_response=False)
-        self.assertRedirects(self.client.get("/receive/?code=12"), "/#receive", fetch_redirect_response=False)
+        self.assertRedirects(self.client.get("/receive?code=12 34 56"), "/123456/", fetch_redirect_response=False)
+        self.assertRedirects(self.client.get("/receive?code=12"), "/receive", fetch_redirect_response=False)
+        # /send and /receive are real pages with the right tab open
+        self.assertContains(self.client.get("/send"), 'data-tab="send" data-href="/send" aria-selected="true"')
+        r = self.client.get("/receive")
+        self.assertContains(r, 'data-tab="receive" data-href="/receive" aria-selected="true"')
+        self.assertContains(r, '<form id="send" class="stack hidden"')
+        self.assertRedirects(self.client.get("/receive/?code=123456"), "/receive?code=123456",
+                             status_code=301, fetch_redirect_response=False)
 
     def test_qr_and_service_worker(self):
         r = self.client.get("/qr/123456.svg")
