@@ -121,20 +121,38 @@
     } catch {}
   };
 
-  // Progress bar + "1.2 GB of 4 GB · 25 MB/s · 2m left"
+  // Progress bar + "1.2 GB of 4 GB, 25 MB/s, 2m left".
+  // The bar glides toward the real value every frame instead of jumping, shows an
+  // indeterminate stripe while connecting (no bytes yet), and finish() fills it to
+  // 100% and holds it a moment so the end is visible.
   const progress = (box) => {
-    const fill = $(".bar > div", box), done = $(".progress-done", box), speed = $(".progress-speed", box);
-    let started = 0;
-    return (bytes, total) => {
-      if (!started) started = performance.now();
-      fill.style.width = (total ? Math.min(100, bytes / total * 100) : 100) + "%";
-      done.textContent = `${human(bytes)} of ${human(total)}`;
-      const secs = (performance.now() - started) / 1000;
-      if (secs > 1 && bytes) {
-        const rate = bytes / secs;
-        speed.textContent = `${human(rate)}/s · ${duration((total - bytes) / rate)} left`;
-      }
+    const bar = $(".bar", box), fill = $(".bar > div", box), done = $(".progress-done", box), speed = $(".progress-speed", box);
+    let started = 0, shown = 0, target = 0, total = 0, raf = 0, lastText = 0;
+    const frame = () => {
+      shown += (target - shown) * 0.2;
+      if (Math.abs(target - shown) < 0.1) shown = target;
+      fill.style.width = shown + "%";
+      raf = shown === target ? 0 : requestAnimationFrame(frame);
     };
+    const set = (bytes, tot) => {
+      total = tot;
+      if (!bytes) { started = 0; shown = target = 0; fill.style.width = "0%"; speed.textContent = ""; }
+      else if (!started) started = performance.now();
+      bar.classList.toggle("waiting", !bytes);
+      target = tot ? Math.min(100, bytes / tot * 100) : 100;
+      if (!raf) raf = requestAnimationFrame(frame);
+      const now = performance.now();
+      if (now - lastText < 150 && bytes < tot) return; // text at most ~7 times a second
+      lastText = now;
+      done.textContent = `${human(bytes)} of ${human(tot)}`;
+      const secs = (now - started) / 1000;
+      if (started && secs > 1 && bytes < tot) {
+        const rate = bytes / secs;
+        speed.textContent = `${human(rate)}/s, ${duration((tot - bytes) / rate)} left`;
+      } else if (bytes >= tot) speed.textContent = "";
+    };
+    set.finish = () => new Promise((resolve) => { set(total, total); setTimeout(resolve, 700); });
+    return set;
   };
 
   // A "link" is where file bytes travel: the WebRTC data channel (direct) or the
@@ -322,13 +340,20 @@
           status(target ? `${target.name} accepted. Connecting…` : "Receiver connected…");
           sig({ t: "manifest", files: files.map((f) => ({ name: f.name, size: f.size, type: f.type })), message: message.value });
           break;
-        case "accept": connect(); break;
+        case "accept":
+          // show the progress screen right away; the bar runs "connecting" until bytes flow
+          state = "xfer";
+          view("xfer");
+          modeEl.innerHTML = "";
+          paint(0, total());
+          connect();
+          break;
         case "answer": pc?.setRemoteDescription(m.sdp).then(flushIce).catch(() => {}); break;
         case "ice": if (pc) pc.remoteDescription ? pc.addIceCandidate(m.c).catch(() => {}) : iceQueue.push(m.c); break;
         case "ack": onAck(m.n); break;
         case "complete":
           teardown("done");
-          view("done");
+          paint.finish().then(() => state === "done" && view("done")); // let the full bar be seen
           break;
         case "peer-left":
           stopRunning();
@@ -541,9 +566,9 @@
         $("#invite-avatar").innerHTML = icon(deviceIcon(peer.device), 28);
         $("#invite-title").textContent = `${peer.name} wants to send you`;
         const what = msg.files
-          ? (msg.files > 1 ? `${msg.first} and ${msg.files - 1} more` : msg.first) + ` · ${human(msg.size || 0)}`
+          ? (msg.files > 1 ? `${msg.first} and ${msg.files - 1} more` : msg.first) + `, ${human(msg.size || 0)}`
           : "A message";
-        $("#invite-what").textContent = what + (msg.files && msg.message ? " · with a message" : "");
+        $("#invite-what").textContent = what + (msg.files && msg.message ? ", with a message" : "");
         show(inviteEl);
         $("#invite-accept").focus();
       } else if (msg.t === "cancel" && incoming?.from === from) {
@@ -669,7 +694,8 @@
         const n = item.byteLength;
         sink.write(item);
         received += n;
-        if (received - lastAck >= 2 * 1048576) { lastAck = received; reply.json({ t: "ack", n: received }); paint(received, totalBytes()); }
+        paint(received, totalBytes()); // cheap: the bar moves once per frame, text is throttled
+        if (received - lastAck >= 512 * 1024) { lastAck = received; reply.json({ t: "ack", n: received }); }
       } else if (item.t === "file") {
         status("");
         sink = await openSink(manifest.files[item.i]);
@@ -684,7 +710,8 @@
         sinks = [];
         sig({ t: "complete" });
         state = "done";
-        view("done");
+        status("");
+        paint.finish().then(() => view("done")); // let the full bar be seen
         setTimeout(() => end("done"), 1000); // let "complete" reach the sender first
       }
     };
@@ -726,7 +753,7 @@
       }
       list.innerHTML = "";
       m.files.forEach((f) => list.appendChild(fileRow(f, false)));
-      totalEl.textContent = `${m.files.length} file${m.files.length > 1 ? "s" : ""} · ${human(totalBytes())}`;
+      totalEl.textContent = `${m.files.length} file${m.files.length > 1 ? "s" : ""}, ${human(totalBytes())}`;
       state = "list";
       view("list");
       if (autoStart) Promise.race([swReady, sleep(3000)]).then(() => state === "list" && getBtn.click());
