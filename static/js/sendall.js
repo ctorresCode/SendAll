@@ -395,7 +395,10 @@
         sig({ t: "mode", mode: "relay" });
         run(makeLink("relay", ws));
       };
-      const fallback = setTimeout(useRelay, 10000);
+      // A direct link that works opens in about a second (same Wi-Fi) to two or three
+      // (across networks). Past that it's usually blocked (mobile data, strict routers),
+      // so don't keep the receiver staring at "Connecting…".
+      const fallback = setTimeout(useRelay, 4000);
       peer.onicecandidate = (e) => e.candidate && sig({ t: "ice", c: e.candidate });
       peer.onconnectionstatechange = () => peer.connectionState === "failed" && useRelay();
       dc.onopen = () => {
