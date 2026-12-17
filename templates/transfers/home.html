@@ -13,26 +13,42 @@
       <div class="drop" role="button" tabindex="0">
         {% icon "upload" 24 %}
         <strong>Drop files or click to browse</strong>
-        <span class="sm">Any size</span>
+        <span class="sm">Any size · Paste with Ctrl+V</span>
         <input type="file" multiple>
       </div>
       <ul class="files"></ul>
       <textarea name="message" rows="2" placeholder="Add a message or paste text"></textarea>
-      <button type="submit" class="btn btn-lg">Send</button>
+
+      <section id="nearby" class="nearby" aria-label="Nearby devices">
+        <div class="nearby-head">
+          <span class="row"><svg class="i wifi" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h.01"/><path d="M8.5 16.429a5 5 0 0 1 7 0"/><path d="M5 12.859a10 10 0 0 1 14 0"/><path d="M2 8.82a15 15 0 0 1 20 0"/></svg>Nearby</span>
+          <span id="nearby-me" class="sm"></span>
+        </div>
+        <div id="nearby-list" class="devices"></div>
+        <p id="nearby-empty" class="sm muted">Open SendAll on another device on this Wi-Fi and it shows up here.</p>
+      </section>
+
+      <button type="submit" class="btn btn-lg">Send with a code</button>
     </form>
 
     <div id="send-live" class="stack center hidden">
       <div id="send-wait" class="stack">
-        <p class="muted">Code expires in <span id="code-expires" class="mono"></span></p>
-        <div id="code-digits" class="digits"></div>
-        <div class="row" style="justify-content:center">
-          <button id="code-copy" class="btn btn-light btn-sm" data-copy="">{% icon "copy" 14 %} Copy code</button>
-          <button id="code-share" class="btn btn-light btn-sm" type="button">{% icon "share" 14 %} Share</button>
+        <div class="code-ui stack">
+          <p class="muted">Code expires in <span id="code-expires" class="mono"></span></p>
+          <div id="code-digits" class="digits"></div>
+          <div class="row" style="justify-content:center">
+            <button id="code-copy" class="btn btn-light btn-sm" data-copy="">{% icon "copy" 14 %} Copy code</button>
+            <button id="code-share" class="btn btn-light btn-sm" type="button">{% icon "share" 14 %} Share</button>
+          </div>
+          <img id="code-qr" class="qr" alt="QR code" width="168" height="168">
+          <div class="row">
+            <input type="text" id="code-link" readonly class="mono" aria-label="Link">
+            <button class="btn" data-copy="#code-link">{% icon "copy" 16 %} Copy</button>
+          </div>
         </div>
-        <img id="code-qr" class="qr" alt="QR code" width="168" height="168">
-        <div class="row">
-          <input type="text" id="code-link" readonly class="mono" aria-label="Link">
-          <button class="btn" data-copy="#code-link">{% icon "copy" 16 %} Copy</button>
+        <div class="peer-ui stack hidden">
+          <div id="send-peer-avatar" class="avatar avatar-lg"></div>
+          <h2 id="send-peer-name"></h2>
         </div>
         <p id="send-status" class="muted sm"></p>
         <div><button id="send-cancel" class="btn btn-light btn-sm" type="button">Cancel</button></div>
@@ -68,4 +84,20 @@
     </form>
   </div>
 </div>
+
+<div id="invite" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="invite-title">
+  <div class="sheet stack">
+    <div id="invite-avatar" class="avatar avatar-lg"></div>
+    <div>
+      <h2 id="invite-title"></h2>
+      <p id="invite-what" class="muted sm"></p>
+    </div>
+    <div class="row">
+      <button id="invite-decline" class="btn btn-light" type="button" style="flex:1">Decline</button>
+      <button id="invite-accept" class="btn" type="button" style="flex:1">Accept</button>
+    </div>
+  </div>
+</div>
+
+<div id="drop-overlay" class="drop-overlay hidden">{% icon "upload" 28 %}<span>Drop to send</span></div>
 {% endblock %}

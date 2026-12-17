@@ -126,3 +126,50 @@ class BridgeTests(TestCase):
             await recv(ws)
         ws = await connect("/ws/receive/999999/")
         self.assertIn("Too many attempts", (await recv(ws))["error"])
+
+
+async def nearby(ip, name="", device="laptop"):
+    ws = WebsocketCommunicator(app, "/ws/nearby/", headers=[(b"x-forwarded-for", ip.encode())])
+    ok, _ = await ws.connect()
+    assert ok
+    await ws.send_to(text_data=json.dumps({"t": "hello", "name": name, "device": device}))
+    me = await recv(ws)
+    assert me["t"] == "me"
+    return ws, me
+
+
+class NearbyTests(TestCase):
+    async def test_same_network_devices_see_each_other_and_invite(self):
+        pc, pc_me = await nearby("10.0.0.1", "Blue Fox")
+        self.assertEqual(pc_me["name"], "Blue Fox")
+        # The proxy appends the real address last; a faked first entry is ignored.
+        phone, phone_me = await nearby("6.6.6.6, 10.0.0.1", "Admin Support", "phone")
+        self.assertNotEqual(phone_me["name"], "Admin Support")  # only generated names
+        self.assertEqual(phone_me["device"], "phone")
+
+        self.assertEqual((await recv(pc))["peer"]["id"], phone_me["id"])
+        self.assertEqual((await recv(phone))["peer"]["id"], pc_me["id"])
+
+        other, _ = await nearby("10.0.0.2")
+        self.assertTrue(await pc.receive_nothing(timeout=0.2))
+
+        invite = {"t": "invite", "code": "123456", "files": 1, "size": 9, "first": "a.txt", "message": False}
+        await pc.send_to(text_data=json.dumps({"t": "to", "id": phone_me["id"], "msg": invite}))
+        got = await recv(phone)
+        self.assertEqual((got["t"], got["from"], got["msg"]), ("msg", pc_me["id"], invite))
+
+        # Other networks can't be reached, and only known message types pass.
+        await other.send_to(text_data=json.dumps({"t": "to", "id": phone_me["id"], "msg": {"t": "invite"}}))
+        await pc.send_to(text_data=json.dumps({"t": "to", "id": phone_me["id"], "msg": {"t": "evil"}}))
+        self.assertTrue(await phone.receive_nothing(timeout=0.2))
+
+        await phone.disconnect()
+        self.assertEqual(await recv(pc), {"t": "leave", "id": phone_me["id"]})
+        await pc.disconnect()
+        await other.disconnect()
+
+    def test_ipv6_devices_share_a_network(self):
+        from .utils import network_key
+        self.assertEqual(network_key("2001:db8:1:2::10"), network_key("2001:db8:1:2:abcd::1"))
+        self.assertNotEqual(network_key("2001:db8:1:2::10"), network_key("2001:db8:1:3::10"))
+        self.assertEqual(network_key("::ffff:10.0.0.1"), network_key("10.0.0.1"))

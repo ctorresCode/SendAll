@@ -134,6 +134,7 @@
     let files = [];
     let ws = null, pc = null, cfg = null, state = "idle", running = false;
     let acked = 0, ackWaiters = [], timer = null, expiresAt = 0, iceQueue = [];
+    let target = null; // nearby device we're sending to, if any
 
     const render = () => {
       list.innerHTML = "";
@@ -147,15 +148,53 @@
       for (const f of incoming) if (!files.some((x) => x.name === f.name && x.size === f.size)) files.push(f);
       render();
     };
-    drop.addEventListener("click", () => input.click());
+    let pickFor = null; // a nearby device waiting for the file picker
+    drop.addEventListener("click", () => { pickFor = null; input.click(); });
     drop.addEventListener("keydown", (e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), input.click()));
-    input.addEventListener("change", () => { add(input.files); input.value = ""; });
-    drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
-    drop.addEventListener("dragleave", () => drop.classList.remove("over"));
-    drop.addEventListener("drop", (e) => { e.preventDefault(); drop.classList.remove("over"); add(e.dataTransfer.files); });
+    input.addEventListener("change", () => {
+      add(input.files); input.value = "";
+      if (pickFor && files.length) sendTo(pickFor);
+      pickFor = null;
+    });
+    input.addEventListener("cancel", () => (pickFor = null));
+
+    // Files can be dropped anywhere on the page.
+    const dropOverlay = $("#drop-overlay");
+    let dragDepth = 0;
+    const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes("Files");
+    const toSendTab = () => { selectTab("send"); history.replaceState(null, "", "#send"); };
+    document.addEventListener("dragenter", (e) => {
+      if (state !== "idle" || !hasFiles(e)) return;
+      dragDepth++;
+      show(dropOverlay);
+    });
+    document.addEventListener("dragleave", () => { if (dragDepth && --dragDepth === 0) show(dropOverlay, false); });
+    document.addEventListener("dragover", (e) => { if (hasFiles(e)) e.preventDefault(); });
+    document.addEventListener("drop", (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      dragDepth = 0;
+      show(dropOverlay, false);
+      if (state !== "idle") return;
+      toSendTab();
+      add(e.dataTransfer.files);
+    });
+    // Ctrl+V: a screenshot or copied files become attachments; text goes to the message.
     document.addEventListener("paste", (e) => {
       if (state !== "idle" || e.target.closest("input, textarea")) return;
-      if (e.clipboardData?.files.length) add(e.clipboardData.files);
+      const pasted = e.clipboardData;
+      if (pasted?.files.length) {
+        e.preventDefault();
+        toSendTab();
+        add([...pasted.files].map((f, i) => (f.name && f.name !== "image.png") ? f
+          : new File([f], `Pasted ${new Date().toISOString().slice(0, 19).replace(/[T:]/g, "-")}${i ? "-" + i : ""}.${(f.type.split("/")[1] || "bin").replace("jpeg", "jpg")}`, { type: f.type })));
+        toast("Added from clipboard");
+      } else if (pasted?.getData("text")) {
+        e.preventDefault();
+        toSendTab();
+        message.value = (message.value ? message.value + "\n" : "") + pasted.getData("text");
+        message.focus();
+      }
     });
     window.addEventListener("beforeunload", (e) => { if (!["idle", "done", "error"].includes(state)) e.preventDefault(); });
 
@@ -170,6 +209,8 @@
       show(xferBox, name === "xfer");
       show(doneBox, name === "done");
       show(errBox, name === "error");
+      show($(".code-ui", waitBox), !target);
+      show($(".peer-ui", waitBox), !!target);
     };
     const status = (text) => (statusEl.textContent = text);
 
@@ -218,14 +259,18 @@
           const share = $("#code-share");
           if (navigator.share) share.onclick = () => navigator.share({ url: link }).catch(() => {});
           else share.classList.add("hidden");
-          status("Waiting for the receiver. Keep this page open.");
+          status(target ? `Waiting for ${target.name} to accept…` : "Waiting for the receiver. Keep this page open.");
           clearInterval(timer); tick(); timer = setInterval(tick, 1000);
           sig({ t: "offer-info", files: files.length, size: total(), message: !!message.value.trim() });
+          if (target) nearby.invite(target, {
+            code: m.code, files: files.length, size: total(),
+            first: files[0]?.name || "", message: !!message.value.trim(),
+          });
           break;
         }
         case "peer":
           state = "peer";
-          status("Receiver connected…");
+          status(target ? `${target.name} accepted. Connecting…` : "Receiver connected…");
           sig({ t: "manifest", files: files.map((f) => ({ name: f.name, size: f.size, type: f.type })), message: message.value });
           break;
         case "accept": connect(); break;
@@ -240,6 +285,7 @@
           stopRunning();
           closePeer();
           keepAwake(false);
+          target = null; // fall back to the code so anyone can still join
           if (Date.now() < expiresAt) { state = "wait"; view("wait"); status("Receiver left. Waiting for the receiver…"); }
           else fail("Receiver left and the code expired.");
           break;
@@ -342,15 +388,137 @@
         formError.textContent = "Add a file or a message.";
         return show(formError);
       }
+      target = null;
       start();
     });
-    $("#send-cancel").addEventListener("click", () => { teardown("idle"); view("pick"); });
-    $("#send-retry").addEventListener("click", start);
-    $("#send-back").addEventListener("click", () => { teardown("idle"); view("pick"); });
+    const backToPick = () => {
+      if (target && state === "wait") nearby.cancel(target);
+      target = null;
+      teardown("idle");
+      view("pick");
+    };
+    $("#send-cancel").addEventListener("click", backToPick);
+    $("#send-retry").addEventListener("click", () => { target = null; start(); });
+    $("#send-back").addEventListener("click", backToPick);
     $("#send-again").addEventListener("click", () => {
       files = []; message.value = ""; render();
-      teardown("idle"); view("pick");
+      backToPick();
     });
+
+    // ---------- NEARBY ----------
+    // Devices on the same network see each other. Tapping one sends it an
+    // invite with a fresh code; accepting opens the normal receive page.
+    const deviceType = (() => {
+      const ua = navigator.userAgent;
+      if (/iPad|Tablet/i.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) || (/Android/.test(ua) && !/Mobile/.test(ua))) return "tablet";
+      if (/Mobi|Android|iPhone/i.test(ua)) return "phone";
+      return "laptop";
+    })();
+    const deviceIcon = (d) => ({ phone: "smartphone", tablet: "tablet", laptop: "laptop" }[d] || "laptop");
+    const box = $("#nearby"), listEl = $("#nearby-list"), emptyEl = $("#nearby-empty"), meEl = $("#nearby-me");
+    const inviteEl = $("#invite");
+    const peers = new Map();
+    let nws = null, retry = 0, me = null, incoming = null;
+
+    const paintPeers = () => {
+      listEl.innerHTML = "";
+      [...peers.values()].sort((a, b) => a.name.localeCompare(b.name)).forEach((p) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "device";
+        b.innerHTML = `<span class="avatar">${icon(deviceIcon(p.device), 22)}</span><span></span>`;
+        b.lastChild.textContent = p.name;
+        b.onclick = () => {
+          if (state !== "idle") return;
+          if (files.length || message.value.trim()) sendTo(p);
+          else { pickFor = p; input.click(); }
+        };
+        listEl.appendChild(b);
+      });
+      show(emptyEl, !peers.size);
+      box.classList.toggle("found", peers.size > 0);
+    };
+
+    const nsend = (o) => nws?.readyState === 1 && nws.send(JSON.stringify(o));
+    const connectNearby = () => {
+      if (nws) return;
+      const sock = (nws = new WebSocket(wsURL("/ws/nearby/")));
+      sock.onopen = () => {
+        retry = 0;
+        box.classList.remove("off");
+        nsend({ t: "hello", name: localStorage.getItem("sendall-name") || "", device: deviceType });
+      };
+      sock.onmessage = (e) => {
+        const m = JSON.parse(e.data);
+        if (m.t === "me") {
+          me = m;
+          localStorage.setItem("sendall-name", m.name);
+          meEl.innerHTML = "You're <b></b>";
+          $("b", meEl).textContent = m.name;
+        } else if (m.t === "join") { peers.set(m.peer.id, m.peer); paintPeers(); }
+        else if (m.t === "leave") { peers.delete(m.id); paintPeers(); }
+        else if (m.t === "msg") onNearby(m.from, m.msg);
+      };
+      sock.onclose = () => {
+        if (nws !== sock) return;
+        nws = null;
+        peers.clear();
+        paintPeers();
+        box.classList.add("off");
+        setTimeout(connectNearby, Math.min(30000, 1000 * 2 ** retry++));
+      };
+    };
+    document.addEventListener("visibilitychange", () => { if (!document.hidden && !nws) { retry = 0; connectNearby(); } });
+
+    const closeInvite = () => { incoming = null; show(inviteEl, false); };
+    const onNearby = (from, msg) => {
+      const peer = peers.get(from);
+      if (!peer) return;
+      if (msg.t === "invite") {
+        if (state !== "idle" || incoming || !/^\d{6}$/.test(msg.code)) {
+          return nsend({ t: "to", id: from, msg: { t: "decline", busy: true } });
+        }
+        incoming = { from, code: msg.code };
+        $("#invite-avatar").innerHTML = icon(deviceIcon(peer.device), 28);
+        $("#invite-title").textContent = `${peer.name} wants to send you`;
+        const what = msg.files
+          ? (msg.files > 1 ? `${msg.first} and ${msg.files - 1} more` : msg.first) + ` · ${human(msg.size || 0)}`
+          : "A message";
+        $("#invite-what").textContent = what + (msg.files && msg.message ? " · with a message" : "");
+        show(inviteEl);
+        $("#invite-accept").focus();
+      } else if (msg.t === "cancel" && incoming?.from === from) {
+        closeInvite();
+        toast(`${peer.name} cancelled`);
+      } else if (msg.t === "decline" && target?.id === from && state === "wait") {
+        toast(msg.busy ? `${peer.name} is busy` : `${peer.name} declined`);
+        target = null;
+        teardown("idle");
+        view("pick");
+      }
+    };
+    $("#invite-accept").addEventListener("click", () => {
+      if (!incoming) return;
+      location.href = `/${incoming.code}/?go=1`;
+    });
+    $("#invite-decline").addEventListener("click", () => {
+      if (incoming) nsend({ t: "to", id: incoming.from, msg: { t: "decline" } });
+      closeInvite();
+    });
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape" && incoming) $("#invite-decline").click(); });
+
+    const nearby = {
+      invite: (p, info) => nsend({ t: "to", id: p.id, msg: { t: "invite", ...info } }),
+      cancel: (p) => nsend({ t: "to", id: p.id, msg: { t: "cancel" } }),
+    };
+    function sendTo(p) {
+      show(formError, false);
+      target = p;
+      $("#send-peer-avatar").innerHTML = icon(deviceIcon(p.device), 28);
+      $("#send-peer-name").textContent = p.name;
+      start();
+    }
+    connectNearby();
   }
 
   // ---------- RECEIVE ----------
@@ -364,11 +532,14 @@
     const paint = progress(xferBox);
     // Service-worker downloads stream to disk; Safari and insecure origins fall back to memory.
     const isSafari = /^((?!chrome|android).)*safari/i.test(navigator.userAgent);
-    let swReg = null;
+    let swReg = null, swReady = Promise.resolve();
     if ("serviceWorker" in navigator && window.isSecureContext && !isSafari) {
-      navigator.serviceWorker.register("/sw.js", { scope: "/" }).then(() => navigator.serviceWorker.ready)
+      swReady = navigator.serviceWorker.register("/sw.js", { scope: "/" }).then(() => navigator.serviceWorker.ready)
         .then((r) => (swReg = r)).catch(() => {});
     }
+    // Arrived from an accepted nearby invite: start as soon as the file list is in.
+    const autoStart = new URLSearchParams(location.search).has("go");
+    if (autoStart) history.replaceState(null, "", location.pathname);
 
     let ws, pc, cfg, manifest = null, state = "connecting", iceQueue = [];
     let sink = null, sinks = [], received = 0, lastAck = 0, queue = Promise.resolve(), ping = null;
@@ -506,6 +677,7 @@
       totalEl.textContent = `${m.files.length} file${m.files.length > 1 ? "s" : ""} · ${human(totalBytes())}`;
       state = "list";
       view("list");
+      if (autoStart) Promise.race([swReady, sleep(3000)]).then(() => state === "list" && getBtn.click());
     };
 
     ws = new WebSocket(wsURL(`/ws/receive/${code}/`));
