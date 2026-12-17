@@ -47,6 +47,38 @@ class PageTests(TestCase):
         self.assertEqual(r["Service-Worker-Allowed"], "/")
         self.assertIn(b"/_dl/", r.content)
 
+    def test_installable_app(self):
+        self.assertContains(self.client.get("/"), 'rel="manifest" href="/manifest.webmanifest"')
+        r = self.client.get("/manifest.webmanifest")
+        self.assertEqual(r["Content-Type"], "application/manifest+json")
+        data = json.loads(r.content)
+        self.assertEqual((data["display"], data["start_url"], data["share_target"]["action"]), ("standalone", "/", "/share"))
+        self.assertEqual({i["sizes"] for i in data["icons"]}, {"192x192", "512x512"})
+        for icon in data["icons"]:
+            self.assertTrue(icon["src"].startswith("/static/img/"))
+        # without the service worker, a share just opens the send page
+        self.assertRedirects(self.client.post("/share"), "/send", fetch_redirect_response=False)
+        self.assertIn(b"/share", self.client.get("/sw.js").content)
+        self.assertRedirects(self.client.get("/favicon.ico"), "/static/img/favicon-48.png",
+                             status_code=301, fetch_redirect_response=False)
+        home = self.client.get("/")
+        for f in ("favicon.svg", "favicon-48.png", "apple-touch-icon.png"):
+            self.assertContains(home, f"/static/img/{f}")
+
+    def test_link_preview(self):
+        home = self.client.get("/")
+        self.assertContains(home, '<meta property="og:title" content="SendAll">')
+        self.assertContains(home, '<meta property="og:image" content="http://testserver/static/img/og.png">')
+        self.assertContains(home, '<meta name="twitter:card" content="summary_large_image">')
+        code = self.client.get("/123456/")
+        self.assertContains(code, '<meta property="og:title" content="Files are waiting for you">')
+        self.assertContains(code, '<meta property="og:url" content="http://testserver/123456/">')
+        # behind Railway's proxy the links must be https
+        with self.settings(SECURE_PROXY_SSL_HEADER=("HTTP_X_FORWARDED_PROTO", "https"), ALLOWED_HOSTS=["usesendall.com"]):
+            r = self.client.get("/123456/", HTTP_X_FORWARDED_PROTO="https", HTTP_HOST="usesendall.com")
+            self.assertContains(r, 'content="https://usesendall.com/static/img/og.png"')
+            self.assertContains(r, 'content="https://usesendall.com/123456/"')
+
     def test_admin(self):
         admin = User.objects.create_superuser("admin", "a@example.com", "x")
         self.client.force_login(admin)

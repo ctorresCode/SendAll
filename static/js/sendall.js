@@ -62,6 +62,31 @@
     if (input.value.length === 6) input.form.requestSubmit();
   }));
 
+  // ---------- app (install, service worker) ----------
+  // The service worker streams downloads to disk and makes SendAll installable.
+  // Safari and insecure origins skip it; downloads there fall back to memory.
+  const isSafari = /^((?!chrome|android).)*safari/i.test(navigator.userAgent);
+  let swReg = null, swReady = Promise.resolve();
+  if ("serviceWorker" in navigator && window.isSecureContext && !isSafari) {
+    swReady = navigator.serviceWorker.register("/sw.js", { scope: "/" }).then(() => navigator.serviceWorker.ready)
+      .then((r) => (swReg = r)).catch(() => {});
+  }
+  const installBtn = $("#install");
+  let installPrompt = null;
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    installPrompt = e;
+    show(installBtn);
+  });
+  installBtn?.addEventListener("click", async () => {
+    if (!installPrompt) return;
+    installPrompt.prompt();
+    await installPrompt.userChoice.catch(() => {});
+    installPrompt = null;
+    show(installBtn, false);
+  });
+  window.addEventListener("appinstalled", () => { installPrompt = null; show(installBtn, false); });
+
   // ---------- helpers ----------
   const human = (b) => {
     const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0;
@@ -203,6 +228,24 @@
       }
     });
     window.addEventListener("beforeunload", (e) => { if (!["idle", "done", "error"].includes(state)) e.preventDefault(); });
+
+    // Opened from the share sheet: the service worker kept the files on this device.
+    const fromShare = new URLSearchParams(location.search).has("shared");
+    if (!fromShare && "caches" in window) caches.delete("sendall-share").catch(() => {}); // leftovers from a past share
+    if (fromShare && "caches" in window) {
+      history.replaceState(null, "", "/send");
+      caches.open("sendall-share").then(async (cache) => {
+        const got = [];
+        const keys = (await cache.keys()).sort((a, b) => a.url.localeCompare(b.url, undefined, { numeric: true }));
+        for (const req of keys) {
+          const res = await cache.match(req);
+          if (new URL(req.url).pathname === "/_share/text") message.value = await res.text();
+          else got.push(new File([await res.blob()], decodeURIComponent(res.headers.get("X-Name") || "file"), { type: res.headers.get("Content-Type") || "" }));
+        }
+        add(got); // the cache stays until the next visit, so big files stay readable while sending
+        if (got.length || message.value) toast("Ready to send");
+      }).catch(() => {});
+    }
 
     const total = () => files.reduce((a, f) => a + f.size, 0);
     const sig = (o) => ws?.readyState === 1 && ws.send(JSON.stringify(o));
@@ -546,13 +589,6 @@
     const totalEl = $("#recv-total"), xferBox = $("#recv-xfer"), modeEl = $("#recv-mode");
     const doneBox = $("#recv-done"), errBox = $("#recv-error"), errText = $("#recv-error-text");
     const paint = progress(xferBox);
-    // Service-worker downloads stream to disk; Safari and insecure origins fall back to memory.
-    const isSafari = /^((?!chrome|android).)*safari/i.test(navigator.userAgent);
-    let swReg = null, swReady = Promise.resolve();
-    if ("serviceWorker" in navigator && window.isSecureContext && !isSafari) {
-      swReady = navigator.serviceWorker.register("/sw.js", { scope: "/" }).then(() => navigator.serviceWorker.ready)
-        .then((r) => (swReg = r)).catch(() => {});
-    }
     // Arrived from an accepted nearby invite: start as soon as the file list is in.
     const autoStart = new URLSearchParams(location.search).has("go");
     if (autoStart) history.replaceState(null, "", location.pathname);

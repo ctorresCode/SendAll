@@ -1,6 +1,8 @@
 {% extends "base.html" %}
 {% load sendall_extras %}
 {% block title %}Receive · SendAll{% endblock %}
+{% block og_title %}Files are waiting for you{% endblock %}
+{% block og_description %}Open on the device that should receive them. The link works for 10 minutes.{% endblock %}
 {% block content %}
 <div class="col">
   <div id="recv" class="card stack" data-code="{{ code }}">

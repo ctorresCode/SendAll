@@ -24,9 +24,28 @@ self.addEventListener("message", (e) => {
   port.postMessage({ t: "ready" });
 });
 
+// Files shared from another app (Android share sheet) are kept on this device
+// and handed to the page; they never reach the server.
+const SHARE = "sendall-share";
+const takeShare = async (request) => {
+  const form = await request.formData();
+  const cache = await caches.open(SHARE);
+  await Promise.all((await cache.keys()).map((k) => cache.delete(k)));
+  const files = form.getAll("files").filter((f) => f instanceof File && f.size >= 0);
+  await Promise.all(files.map((f, i) => cache.put(`/_share/${i}`, new Response(f, {
+    headers: { "Content-Type": f.type || "application/octet-stream", "X-Name": encodeURIComponent(f.name || `file-${i + 1}`) },
+  }))));
+  const text = ["title", "text", "url"].map((k) => form.get(k)).filter((v) => typeof v === "string" && v.trim()).join("\n");
+  if (text) await cache.put("/_share/text", new Response(text));
+  return Response.redirect("/send?shared=1", 303);
+};
+
+// A fetch handler is also what makes the site installable.
 self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
-  if (url.origin !== location.origin || !url.pathname.startsWith("/_dl/")) return;
+  if (url.origin !== location.origin) return;
+  if (url.pathname === "/share" && e.request.method === "POST") return e.respondWith(takeShare(e.request).catch(() => Response.redirect("/send", 303)));
+  if (!url.pathname.startsWith("/_dl/")) return;
   if (url.pathname === "/_dl/ping") return e.respondWith(new Response("ok"));
   const id = url.pathname.slice(5);
   const item = pending.get(id);
