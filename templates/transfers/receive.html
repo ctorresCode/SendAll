@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% load sendall_extras %}
+{% block title %}Receive · SendAll{% endblock %}
+{% block content %}
+<div class="col">
+  <div id="recv" class="card stack" data-code="{{ code }}">
+    <div class="row between">
+      <h1>Receive</h1>
+      <span class="mono muted">{{ code }}</span>
+    </div>
+
+    <p id="recv-status" class="muted">Connecting…</p>
+
+    <div id="recv-message" class="stack hidden">
+      <div id="recv-message-text" class="note"></div>
+      <div><button class="btn btn-light btn-sm" data-copy="#recv-message-text">{% icon "copy" 14 %} Copy text</button></div>
+    </div>
+
+    <div id="recv-list" class="stack hidden">
+      <ul class="files"></ul>
+      <p id="recv-total" class="muted sm"></p>
+      <button id="recv-get" class="btn btn-lg" type="button">{% icon "download" 18 %} Download</button>
+    </div>
+
+    <div id="recv-xfer" class="stack hidden">
+      <div class="row between"><h2>Receiving…</h2><span id="recv-mode" class="badge on row"></span></div>
+      <div class="bar"><div></div></div>
+      <div class="row between muted sm"><span class="progress-done"></span><span class="progress-speed"></span></div>
+    </div>
+
+    <div id="recv-done" class="stack center hidden">
+      <div style="color:var(--blue)">{% icon "check-circle" 40 %}</div>
+      <h2>Received</h2>
+    </div>
+
+    <div id="recv-error" class="stack center hidden">
+      <div style="color:var(--danger)">{% icon "alert-circle" 40 %}</div>
+      <h2 id="recv-error-text"></h2>
+      <div><a class="btn" href="{% url 'transfers:home' %}#receive">Try another code</a></div>
+    </div>
+  </div>
+</div>
+{% endblock %}

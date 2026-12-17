@@ -1,0 +1,71 @@
+﻿{% extends "base.html" %}
+{% load sendall_extras %}
+{% block content %}
+<div class="col">
+  <div class="card">
+    <div class="tabs" role="tablist">
+      <button type="button" role="tab" data-tab="send" aria-selected="true">Send</button>
+      <button type="button" role="tab" data-tab="receive" aria-selected="false">Receive</button>
+    </div>
+
+    <form id="send" class="stack" novalidate>
+      <div class="alert error hidden"></div>
+      <div class="drop" role="button" tabindex="0">
+        {% icon "upload" 24 %}
+        <strong>Drop files or click to browse</strong>
+        <span class="sm">Any size</span>
+        <input type="file" multiple>
+      </div>
+      <ul class="files"></ul>
+      <textarea name="message" rows="2" placeholder="Add a message or paste text"></textarea>
+      <button type="submit" class="btn btn-lg">Send</button>
+    </form>
+
+    <div id="send-live" class="stack center hidden">
+      <div id="send-wait" class="stack">
+        <p class="muted">Code expires in <span id="code-expires" class="mono"></span></p>
+        <div id="code-digits" class="digits"></div>
+        <div class="row" style="justify-content:center">
+          <button id="code-copy" class="btn btn-light btn-sm" data-copy="">{% icon "copy" 14 %} Copy code</button>
+          <button id="code-share" class="btn btn-light btn-sm" type="button">{% icon "share" 14 %} Share</button>
+        </div>
+        <img id="code-qr" class="qr" alt="QR code" width="168" height="168">
+        <div class="row">
+          <input type="text" id="code-link" readonly class="mono" aria-label="Link">
+          <button class="btn" data-copy="#code-link">{% icon "copy" 16 %} Copy</button>
+        </div>
+        <p id="send-status" class="muted sm"></p>
+        <div><button id="send-cancel" class="btn btn-light btn-sm" type="button">Cancel</button></div>
+      </div>
+
+      <div id="send-xfer" class="stack hidden" style="text-align:left">
+        <div class="row between"><h2>Sending…</h2><span id="send-mode" class="badge on row"></span></div>
+        <div class="bar"><div></div></div>
+        <div class="row between muted sm"><span class="progress-done"></span><span class="progress-speed"></span></div>
+        <p class="muted sm">Keep this page open until it finishes.</p>
+      </div>
+
+      <div id="send-done" class="stack hidden">
+        <div style="color:var(--blue)">{% icon "check-circle" 40 %}</div>
+        <h2>Sent</h2>
+        <div><button id="send-again" class="btn" type="button">Send more</button></div>
+      </div>
+
+      <div id="send-error" class="stack hidden">
+        <div style="color:var(--danger)">{% icon "alert-circle" 40 %}</div>
+        <h2 id="send-error-text"></h2>
+        <div class="row" style="justify-content:center">
+          <button id="send-back" class="btn btn-light" type="button">Back</button>
+          <button id="send-retry" class="btn" type="button">New code</button>
+        </div>
+      </div>
+    </div>
+
+    <form id="receive" class="stack hidden" method="get" action="{% url 'transfers:receive' %}">
+      <label for="code" class="muted" style="font-weight:400">Enter the 6-digit code</label>
+      <input type="text" id="code" name="code" class="code-input" placeholder="000000" inputmode="numeric" autocomplete="one-time-code" maxlength="6">
+      <button type="submit" class="btn btn-lg">Receive</button>
+    </form>
+  </div>
+</div>
+{% endblock %}

@@ -1,0 +1,32 @@
+{% load static sendall_extras %}<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}SendAll{% endblock %}</title>
+<meta name="description" content="Send files directly to another device with a 6-digit code.">
+<meta name="theme-color" content="#1A75FF">
+<link rel="icon" type="image/svg+xml" href="{% static 'img/favicon.svg' %}">
+<link rel="preload" href="{% static 'fonts/geist.woff2' %}" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="{% static 'css/sendall.css' %}">
+<script>document.documentElement.dataset.theme=localStorage.getItem("theme")||(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light")</script>
+<script src="{% static 'js/sendall.js' %}" defer></script>
+</head>
+<body data-icons="{% static 'img/icons.svg' %}">
+<header class="nav">
+  <div class="wrap">
+    <a href="{% url 'transfers:home' %}" class="logo">Send<b>All</b></a>
+    {% if user.is_staff %}<a href="{% url 'admin:index' %}">Admin</a>{% endif %}
+    <button id="theme" class="icon-btn" type="button" aria-label="Toggle theme">{% icon "moon" %}</button>
+  </div>
+</header>
+<main>{% block content %}{% endblock %}</main>
+<footer class="footer">
+  <div class="wrap row between">
+    <span>© {% now "Y" %} SendAll</span>
+    <span>Files go straight to the other device</span>
+  </div>
+</footer>
+<div id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

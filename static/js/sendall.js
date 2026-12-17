@@ -1,0 +1,544 @@
+(() => {
+  "use strict";
+  const $ = (s, el = document) => el.querySelector(s);
+  const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+  const root = document.documentElement;
+  const sprite = document.body.dataset.icons;
+  const icon = (name, size = 18) => `<svg class="i" width="${size}" height="${size}" aria-hidden="true"><use href="${sprite}#${name}"></use></svg>`;
+  const show = (el, on = true) => el && el.classList.toggle("hidden", !on);
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  // ---------- UI basics ----------
+  const themeBtn = $("#theme");
+  const paintTheme = () => themeBtn && (themeBtn.innerHTML = icon(root.dataset.theme === "dark" ? "sun" : "moon"));
+  paintTheme();
+  themeBtn?.addEventListener("click", () => {
+    root.dataset.theme = root.dataset.theme === "dark" ? "light" : "dark";
+    localStorage.setItem("theme", root.dataset.theme);
+    paintTheme();
+  });
+
+  const toastEl = $("#toast");
+  const toast = (msg) => {
+    toastEl.textContent = msg;
+    toastEl.classList.add("show");
+    clearTimeout(toastEl.t);
+    toastEl.t = setTimeout(() => toastEl.classList.remove("show"), 1800);
+  };
+
+  const copyText = async (value) => {
+    try { await navigator.clipboard.writeText(value); }
+    catch {
+      const ta = Object.assign(document.createElement("textarea"), { value });
+      document.body.appendChild(ta); ta.select(); document.execCommand("copy"); ta.remove();
+    }
+    toast("Copied");
+  };
+  document.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-copy]");
+    if (!btn) return;
+    const src = btn.dataset.copy;
+    copyText((src.startsWith("#") ? ($(src).value ?? $(src).textContent) : src).trim());
+  });
+
+  const tabs = $$("[role=tab]");
+  const selectTab = (id) => tabs.forEach((t) => {
+    const on = t.dataset.tab === id;
+    t.setAttribute("aria-selected", on);
+    show($("#" + t.dataset.tab), on);
+    if (on && id === "receive") $("#receive .code-input")?.focus();
+  });
+  tabs.forEach((t) => t.addEventListener("click", () => { selectTab(t.dataset.tab); history.replaceState(null, "", "#" + t.dataset.tab); }));
+  if (tabs.length && location.hash === "#receive") selectTab("receive");
+
+  $$(".code-input").forEach((input) => input.addEventListener("input", () => {
+    input.value = input.value.replace(/\D/g, "").slice(0, 6);
+    if (input.value.length === 6) input.form.requestSubmit();
+  }));
+
+  // ---------- helpers ----------
+  const human = (b) => {
+    const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0;
+    while (b >= 1024 && i < 4) { b /= 1024; i++; }
+    return `${b.toFixed(i ? 1 : 0)} ${u[i]}`;
+  };
+  const duration = (s) => (s >= 3600 ? `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m`
+    : s >= 60 ? `${Math.floor(s / 60)}m ${Math.floor(s % 60)}s` : `${Math.max(1, Math.ceil(s))}s`);
+  const kindIcon = (f) => {
+    const t = f.type || "";
+    if (t.startsWith("image/")) return "image";
+    if (t.startsWith("video/")) return "video";
+    if (t.startsWith("audio/")) return "music";
+    if (/\.(zip|rar|7z|tar|gz)$/i.test(f.name)) return "archive";
+    if (t === "application/pdf" || t.startsWith("text/")) return "file-text";
+    return "file";
+  };
+  const fileRow = (f, removable) => {
+    const li = document.createElement("li");
+    li.innerHTML = `${icon(kindIcon(f))}<span class="name"></span><span class="size">${human(f.size)}</span>` +
+      (removable ? `<button type="button" class="icon-btn" aria-label="Remove">${icon("x")}</button>` : "");
+    $(".name", li).textContent = f.name;
+    return li;
+  };
+  const wsURL = (path) => (location.protocol === "https:" ? "wss://" : "ws://") + location.host + path;
+
+  let wake = null;
+  const keepAwake = async (on) => {
+    try {
+      if (on && "wakeLock" in navigator && !wake) wake = await navigator.wakeLock.request("screen");
+      if (!on && wake) { await wake.release(); wake = null; }
+    } catch {}
+  };
+
+  // Progress bar + "1.2 GB of 4 GB · 25 MB/s · 2m left"
+  const progress = (box) => {
+    const fill = $(".bar > div", box), done = $(".progress-done", box), speed = $(".progress-speed", box);
+    let started = 0;
+    return (bytes, total) => {
+      if (!started) started = performance.now();
+      fill.style.width = (total ? Math.min(100, bytes / total * 100) : 100) + "%";
+      done.textContent = `${human(bytes)} of ${human(total)}`;
+      const secs = (performance.now() - started) / 1000;
+      if (secs > 1 && bytes) {
+        const rate = bytes / secs;
+        speed.textContent = `${human(rate)}/s · ${duration((total - bytes) / rate)} left`;
+      }
+    };
+  };
+
+  // A "link" is where file bytes travel: the WebRTC data channel (direct) or the
+  // signaling WebSocket (relay through server memory). Same API for both.
+  const makeLink = (kind, ch) => ({
+    kind,
+    json: (o) => ch.send(JSON.stringify(o)),
+    bin: (data) => ch.send(data),
+    drain: async () => {
+      if (kind === "p2p") {
+        if (ch.bufferedAmount > 8 * 1048576) await new Promise((r) => ch.addEventListener("bufferedamountlow", r, { once: true }));
+      } else {
+        while (ch.bufferedAmount > 2 * 1048576) await sleep(5);
+      }
+    },
+  });
+
+  // ---------- SEND ----------
+  const sendForm = $("#send");
+  if (sendForm) {
+    const drop = $(".drop", sendForm), input = $("input[type=file]", sendForm), list = $(".files", sendForm);
+    const message = $("textarea[name=message]", sendForm), formError = $(".alert.error", sendForm);
+    const live = $("#send-live"), tabsBar = $(".tabs");
+    const digits = $("#code-digits"), expiresEl = $("#code-expires"), linkInput = $("#code-link"), qr = $("#code-qr");
+    const waitBox = $("#send-wait"), statusEl = $("#send-status"), xferBox = $("#send-xfer"), modeEl = $("#send-mode");
+    const doneBox = $("#send-done"), errBox = $("#send-error"), errText = $("#send-error-text");
+    const paint = progress(xferBox);
+    let files = [];
+    let ws = null, pc = null, cfg = null, state = "idle", running = false;
+    let acked = 0, ackWaiters = [], timer = null, expiresAt = 0, iceQueue = [];
+
+    const render = () => {
+      list.innerHTML = "";
+      files.forEach((f, i) => {
+        const li = fileRow(f, true);
+        $("button", li).onclick = () => { files.splice(i, 1); render(); };
+        list.appendChild(li);
+      });
+    };
+    const add = (incoming) => {
+      for (const f of incoming) if (!files.some((x) => x.name === f.name && x.size === f.size)) files.push(f);
+      render();
+    };
+    drop.addEventListener("click", () => input.click());
+    drop.addEventListener("keydown", (e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), input.click()));
+    input.addEventListener("change", () => { add(input.files); input.value = ""; });
+    drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
+    drop.addEventListener("dragleave", () => drop.classList.remove("over"));
+    drop.addEventListener("drop", (e) => { e.preventDefault(); drop.classList.remove("over"); add(e.dataTransfer.files); });
+    document.addEventListener("paste", (e) => {
+      if (state !== "idle" || e.target.closest("input, textarea")) return;
+      if (e.clipboardData?.files.length) add(e.clipboardData.files);
+    });
+    window.addEventListener("beforeunload", (e) => { if (!["idle", "done", "error"].includes(state)) e.preventDefault(); });
+
+    const total = () => files.reduce((a, f) => a + f.size, 0);
+    const sig = (o) => ws?.readyState === 1 && ws.send(JSON.stringify(o));
+    const view = (name) => {
+      const picking = name === "pick";
+      show(sendForm, picking);
+      show(tabsBar, picking);
+      show(live, !picking);
+      show(waitBox, name === "wait");
+      show(xferBox, name === "xfer");
+      show(doneBox, name === "done");
+      show(errBox, name === "error");
+    };
+    const status = (text) => (statusEl.textContent = text);
+
+    const closePeer = () => { try { pc?.close(); } catch {} pc = null; iceQueue = []; };
+    const stopRunning = () => { running = false; ackWaiters.splice(0).forEach((r) => r()); };
+    const teardown = (next) => {
+      state = next;
+      stopRunning();
+      clearInterval(timer);
+      closePeer();
+      const sock = ws; ws = null;
+      try { sock?.close(); } catch {}
+      keepAwake(false);
+    };
+    const fail = (text) => { teardown("error"); errText.textContent = text; view("error"); };
+
+    const tick = () => {
+      const left = expiresAt - Date.now();
+      if (left <= 0 && state === "wait") return fail("Code expired.");
+      const s = Math.max(0, Math.floor(left / 1000));
+      expiresEl.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+    };
+
+    const start = () => {
+      state = "connecting";
+      view("wait");
+      digits.innerHTML = "";
+      status("Getting a code…");
+      const sock = (ws = new WebSocket(wsURL("/ws/send/")));
+      sock.binaryType = "arraybuffer";
+      sock.onmessage = (e) => typeof e.data === "string" && onSignal(JSON.parse(e.data));
+      sock.onclose = () => { if (ws === sock && state !== "done") fail("Connection to SendAll lost."); };
+    };
+
+    const onSignal = (m) => {
+      switch (m.t) {
+        case "code": {
+          cfg = m;
+          state = "wait";
+          expiresAt = Date.parse(m.expires);
+          digits.innerHTML = [...m.code].map((d) => `<span>${d}</span>`).join("");
+          const link = `${location.origin}/${m.code}/`;
+          linkInput.value = link;
+          qr.src = `/qr/${m.code}.svg`;
+          $("#code-copy").dataset.copy = m.code;
+          const share = $("#code-share");
+          if (navigator.share) share.onclick = () => navigator.share({ url: link }).catch(() => {});
+          else share.classList.add("hidden");
+          status("Waiting for the receiver. Keep this page open.");
+          clearInterval(timer); tick(); timer = setInterval(tick, 1000);
+          sig({ t: "offer-info", files: files.length, size: total(), message: !!message.value.trim() });
+          break;
+        }
+        case "peer":
+          state = "peer";
+          status("Receiver connected…");
+          sig({ t: "manifest", files: files.map((f) => ({ name: f.name, size: f.size, type: f.type })), message: message.value });
+          break;
+        case "accept": connect(); break;
+        case "answer": pc?.setRemoteDescription(m.sdp).then(flushIce).catch(() => {}); break;
+        case "ice": if (pc) pc.remoteDescription ? pc.addIceCandidate(m.c).catch(() => {}) : iceQueue.push(m.c); break;
+        case "ack": onAck(m.n); break;
+        case "complete":
+          teardown("done");
+          view("done");
+          break;
+        case "peer-left":
+          stopRunning();
+          closePeer();
+          keepAwake(false);
+          if (Date.now() < expiresAt) { state = "wait"; view("wait"); status("Receiver left. Waiting for the receiver…"); }
+          else fail("Receiver left and the code expired.");
+          break;
+      }
+    };
+    const flushIce = () => { iceQueue.splice(0).forEach((c) => pc?.addIceCandidate(c).catch(() => {})); };
+    const onAck = (n) => {
+      acked = n;
+      paint(n, total());
+      ackWaiters.splice(0).forEach((r) => r());
+    };
+
+    // Try a direct connection; fall back to the relay if it can't open in time.
+    const connect = async () => {
+      status("Connecting…");
+      closePeer();
+      let peer;
+      try { peer = pc = new RTCPeerConnection({ iceServers: cfg.ice }); }
+      catch {
+        if (!cfg.relay) return fail("This browser can't connect directly.");
+        sig({ t: "mode", mode: "relay" });
+        return run(makeLink("relay", ws));
+      }
+      const dc = peer.createDataChannel("sendall", { ordered: true });
+      dc.binaryType = "arraybuffer";
+      dc.bufferedAmountLowThreshold = 1048576;
+      let decided = false;
+      const useRelay = () => {
+        if (decided || pc !== peer) return;
+        decided = true;
+        if (!cfg.relay) return fail("Couldn't connect to the receiver directly.");
+        closePeer();
+        sig({ t: "mode", mode: "relay" });
+        run(makeLink("relay", ws));
+      };
+      const fallback = setTimeout(useRelay, 10000);
+      peer.onicecandidate = (e) => e.candidate && sig({ t: "ice", c: e.candidate });
+      peer.onconnectionstatechange = () => peer.connectionState === "failed" && useRelay();
+      dc.onopen = () => {
+        if (decided) return;
+        decided = true;
+        clearTimeout(fallback);
+        sig({ t: "mode", mode: "p2p" });
+        run(makeLink("p2p", dc));
+      };
+      dc.onmessage = (e) => {
+        if (typeof e.data !== "string") return;
+        const m = JSON.parse(e.data);
+        if (m.t === "ack") onAck(m.n);
+      };
+      dc.onclose = () => { if (running && pc === peer) fail("Connection to the receiver lost."); };
+      try {
+        await peer.setLocalDescription(await peer.createOffer());
+        sig({ t: "offer", sdp: peer.localDescription });
+      } catch { useRelay(); }
+    };
+
+    const run = async (link) => {
+      running = true;
+      state = "xfer";
+      acked = 0;
+      view("xfer");
+      modeEl.innerHTML = link.kind === "p2p" ? `${icon("zap", 14)} Direct` : `${icon("server", 14)} Relay`;
+      keepAwake(true);
+      paint(0, total());
+      // Bigger messages = fewer round trips; browsers that support it allow 256 KB.
+      const maxMsg = link.kind === "p2p" ? (pc?.sctp?.maxMessageSize || 65536) : 65536;
+      const chunk = Math.min(maxMsg >= 262144 ? 262144 : 65536, maxMsg);
+      const windowSize = (link.kind === "p2p" ? 32 : 4) * 1048576;
+      let sent = 0;
+      try {
+        for (let i = 0; i < files.length; i++) {
+          const f = files[i];
+          link.json({ t: "file", i });
+          for (let off = 0; off < f.size; off += 2 * 1048576) {
+            const buf = new Uint8Array(await f.slice(off, off + 2 * 1048576).arrayBuffer());
+            for (let p = 0; p < buf.length; p += chunk) {
+              while (running && sent - acked > windowSize) await new Promise((r) => ackWaiters.push(r));
+              if (!running) return;
+              await link.drain();
+              const part = buf.subarray(p, p + chunk);
+              link.bin(part);
+              sent += part.length;
+            }
+          }
+          if (!running) return;
+          link.json({ t: "eof", i });
+        }
+        link.json({ t: "end" });
+        running = false; // everything is sent; the channel may close before "complete" arrives
+      } catch {
+        if (running) fail("Transfer failed.");
+      }
+    };
+
+    sendForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      show(formError, false);
+      if (!files.length && !message.value.trim()) {
+        formError.textContent = "Add a file or a message.";
+        return show(formError);
+      }
+      start();
+    });
+    $("#send-cancel").addEventListener("click", () => { teardown("idle"); view("pick"); });
+    $("#send-retry").addEventListener("click", start);
+    $("#send-back").addEventListener("click", () => { teardown("idle"); view("pick"); });
+    $("#send-again").addEventListener("click", () => {
+      files = []; message.value = ""; render();
+      teardown("idle"); view("pick");
+    });
+  }
+
+  // ---------- RECEIVE ----------
+  const recv = $("#recv");
+  if (recv) {
+    const code = recv.dataset.code;
+    const statusEl = $("#recv-status"), listBox = $("#recv-list"), list = $(".files", listBox);
+    const msgBox = $("#recv-message"), msgText = $("#recv-message-text"), getBtn = $("#recv-get");
+    const totalEl = $("#recv-total"), xferBox = $("#recv-xfer"), modeEl = $("#recv-mode");
+    const doneBox = $("#recv-done"), errBox = $("#recv-error"), errText = $("#recv-error-text");
+    const paint = progress(xferBox);
+    // Service-worker downloads stream to disk; Safari and insecure origins fall back to memory.
+    const isSafari = /^((?!chrome|android).)*safari/i.test(navigator.userAgent);
+    let swReg = null;
+    if ("serviceWorker" in navigator && window.isSecureContext && !isSafari) {
+      navigator.serviceWorker.register("/sw.js", { scope: "/" }).then(() => navigator.serviceWorker.ready)
+        .then((r) => (swReg = r)).catch(() => {});
+    }
+
+    let ws, pc, cfg, manifest = null, state = "connecting", iceQueue = [];
+    let sink = null, sinks = [], received = 0, lastAck = 0, queue = Promise.resolve(), ping = null;
+    const totalBytes = () => manifest.files.reduce((a, f) => a + f.size, 0);
+    const sig = (o) => ws?.readyState === 1 && ws.send(JSON.stringify(o));
+    const status = (t) => (statusEl.textContent = t);
+    const view = (name) => {
+      show(listBox, name === "list" || name === "xfer");
+      show(getBtn, name === "list");
+      show(xferBox, name === "xfer");
+      show(doneBox, name === "done");
+      show(errBox, name === "error");
+      show(statusEl, name === "status" || name === "xfer");
+    };
+    const end = (next) => {
+      state = next;
+      clearInterval(ping);
+      try { pc?.close(); } catch {}
+      keepAwake(false);
+      const sock = ws; ws = null;
+      try { sock?.close(); } catch {}
+    };
+    const fail = (text) => {
+      if (state === "done" || state === "error") return;
+      sinks.forEach((s) => s.abort());
+      end("error");
+      errText.textContent = text;
+      view("error");
+    };
+    window.addEventListener("beforeunload", (e) => { if (state === "xfer") e.preventDefault(); });
+
+    const openSink = async (meta) => {
+      if (swReg?.active) {
+        const id = Math.random().toString(36).slice(2) + Date.now().toString(36);
+        const ch = new MessageChannel();
+        const ready = new Promise((resolve) => {
+          ch.port1.onmessage = (e) => {
+            if (e.data?.t === "ready") resolve();
+            if (e.data?.t === "cancelled") fail("Download cancelled.");
+          };
+        });
+        swReg.active.postMessage({ t: "download", id, name: meta.name, size: meta.size }, [ch.port2]);
+        await ready;
+        const frame = document.createElement("iframe");
+        frame.hidden = true;
+        frame.src = "/_dl/" + id;
+        document.body.appendChild(frame);
+        return {
+          write: (buf) => ch.port1.postMessage(buf, [buf]),
+          close: () => { ch.port1.postMessage("end"); setTimeout(() => frame.remove(), 60000); },
+          abort: () => ch.port1.postMessage("abort"),
+        };
+      }
+      const parts = [];
+      return {
+        write: (buf) => parts.push(buf),
+        close: () => {
+          const url = URL.createObjectURL(new Blob(parts, { type: meta.type || "application/octet-stream" }));
+          const a = Object.assign(document.createElement("a"), { href: url, download: meta.name });
+          document.body.appendChild(a); a.click(); a.remove();
+          parts.length = 0;
+          setTimeout(() => URL.revokeObjectURL(url), 60000);
+        },
+        abort: () => (parts.length = 0),
+      };
+    };
+
+    // File data can arrive over the data channel or the relay; replies go back the same way.
+    // Everything is handled synchronously except opening a file; while that's pending,
+    // later items wait in a queue so order is kept.
+    let waiting = 0;
+    const handle = async (item, reply) => {
+      if (state !== "xfer") return;
+      if (item instanceof ArrayBuffer) {
+        const n = item.byteLength;
+        sink.write(item);
+        received += n;
+        if (received - lastAck >= 2 * 1048576) { lastAck = received; reply.json({ t: "ack", n: received }); paint(received, totalBytes()); }
+      } else if (item.t === "file") {
+        status("");
+        sink = await openSink(manifest.files[item.i]);
+        sinks.push(sink);
+      } else if (item.t === "eof") {
+        sink.close();
+        sink = null;
+        lastAck = received;
+        reply.json({ t: "ack", n: received });
+        paint(received, totalBytes());
+      } else if (item.t === "end") {
+        sinks = [];
+        sig({ t: "complete" });
+        state = "done";
+        view("done");
+        setTimeout(() => end("done"), 1000); // let "complete" reach the sender first
+      }
+    };
+    const onData = (item, reply) => {
+      const opensFile = !(item instanceof ArrayBuffer) && item.t === "file";
+      if (!waiting && !opensFile) {
+        handle(item, reply).catch(() => fail("Couldn't save the file."));
+        return;
+      }
+      waiting++;
+      queue = queue.then(() => handle(item, reply)).catch(() => fail("Couldn't save the file."))
+        .finally(() => waiting--);
+    };
+
+    const onOffer = async (m) => {
+      try { pc?.close(); } catch {}
+      const peer = (pc = new RTCPeerConnection({ iceServers: cfg.ice }));
+      peer.onicecandidate = (e) => e.candidate && sig({ t: "ice", c: e.candidate });
+      peer.ondatachannel = (e) => {
+        const dc = e.channel;
+        dc.binaryType = "arraybuffer";
+        const reply = makeLink("p2p", dc);
+        dc.onmessage = (ev) => onData(typeof ev.data === "string" ? JSON.parse(ev.data) : ev.data, reply);
+      };
+      await peer.setRemoteDescription(m.sdp);
+      iceQueue.splice(0).forEach((c) => peer.addIceCandidate(c).catch(() => {}));
+      await peer.setLocalDescription(await peer.createAnswer());
+      sig({ t: "answer", sdp: peer.localDescription });
+    };
+
+    const showManifest = (m) => {
+      manifest = m;
+      if (m.message) { msgText.textContent = m.message; show(msgBox); }
+      if (!m.files.length) {
+        sig({ t: "complete" });
+        end("done");
+        view("done");
+        return;
+      }
+      list.innerHTML = "";
+      m.files.forEach((f) => list.appendChild(fileRow(f, false)));
+      totalEl.textContent = `${m.files.length} file${m.files.length > 1 ? "s" : ""} · ${human(totalBytes())}`;
+      state = "list";
+      view("list");
+    };
+
+    ws = new WebSocket(wsURL(`/ws/receive/${code}/`));
+    ws.binaryType = "arraybuffer";
+    const relay = makeLink("relay", ws);
+    ws.onmessage = (e) => {
+      if (typeof e.data !== "string") return onData(e.data, relay);
+      const m = JSON.parse(e.data);
+      switch (m.t) {
+        case "error": fail(m.error); break;
+        case "joined": cfg = m; status("Connected. Waiting for the sender…"); break;
+        case "manifest": showManifest(m); break;
+        case "offer": onOffer(m).catch(() => {}); break;
+        case "ice": if (pc?.remoteDescription) pc.addIceCandidate(m.c).catch(() => {}); else iceQueue.push(m.c); break;
+        case "mode":
+          modeEl.innerHTML = m.mode === "p2p" ? `${icon("zap", 14)} Direct` : `${icon("server", 14)} Relay`;
+          if (m.mode === "relay") { try { pc?.close(); } catch {} }
+          break;
+        case "sender-left": fail("The sender closed the page. Transfer cancelled."); break;
+        case "file": case "eof": case "end": onData(m, relay); break;
+      }
+    };
+    ws.onclose = () => { if (ws) fail(state === "connecting" ? "Couldn't connect." : "Connection lost."); };
+
+    getBtn.addEventListener("click", () => {
+      state = "xfer";
+      received = 0; lastAck = 0;
+      view("xfer");
+      status("Connecting…");
+      paint(0, totalBytes());
+      keepAwake(true);
+      if (swReg) ping = setInterval(() => fetch("/_dl/ping").catch(() => {}), 10000);
+      sig({ t: "accept" });
+    });
+  }
+})();
