@@ -418,7 +418,13 @@
     const box = $("#nearby"), listEl = $("#nearby-list"), emptyEl = $("#nearby-empty"), meEl = $("#nearby-me");
     const inviteEl = $("#invite");
     const peers = new Map();
-    let nws = null, retry = 0, me = null, incoming = null;
+    let nws = null, retry = 0, me = null, incoming = null, paused = false;
+    // Same key in every tab of this browser, so a device shows up once.
+    const deviceKey = localStorage.getItem("sendall-device") || (() => {
+      const k = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
+      localStorage.setItem("sendall-device", k);
+      return k;
+    })();
 
     const paintPeers = () => {
       listEl.innerHTML = "";
@@ -441,12 +447,12 @@
 
     const nsend = (o) => nws?.readyState === 1 && nws.send(JSON.stringify(o));
     const connectNearby = () => {
-      if (nws) return;
+      if (nws || paused) return;
       const sock = (nws = new WebSocket(wsURL("/ws/nearby/")));
       sock.onopen = () => {
         retry = 0;
         box.classList.remove("off");
-        nsend({ t: "hello", name: localStorage.getItem("sendall-name") || "", device: deviceType });
+        nsend({ t: "hello", name: localStorage.getItem("sendall-name") || "", device: deviceType, key: deviceKey });
       };
       sock.onmessage = (e) => {
         const m = JSON.parse(e.data);
@@ -458,6 +464,7 @@
         } else if (m.t === "join") { peers.set(m.peer.id, m.peer); paintPeers(); }
         else if (m.t === "leave") { peers.delete(m.id); paintPeers(); }
         else if (m.t === "msg") onNearby(m.from, m.msg);
+        else if (m.t === "replaced") paused = true; // another tab of this device took over
       };
       sock.onclose = () => {
         if (nws !== sock) return;
@@ -465,10 +472,13 @@
         peers.clear();
         paintPeers();
         box.classList.add("off");
-        setTimeout(connectNearby, Math.min(30000, 1000 * 2 ** retry++));
+        if (!paused) setTimeout(connectNearby, Math.min(30000, 1000 * 2 ** retry++));
       };
     };
-    document.addEventListener("visibilitychange", () => { if (!document.hidden && !nws) { retry = 0; connectNearby(); } });
+    // Coming back to this tab makes it the device's presence again.
+    const resume = () => { if (!document.hidden && !nws) { paused = false; retry = 0; connectNearby(); } };
+    document.addEventListener("visibilitychange", resume);
+    window.addEventListener("pageshow", resume);
 
     const closeInvite = () => { incoming = null; show(inviteEl, false); };
     const onNearby = (from, msg) => {

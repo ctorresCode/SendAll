@@ -173,3 +173,29 @@ class NearbyTests(TestCase):
         self.assertEqual(network_key("2001:db8:1:2::10"), network_key("2001:db8:1:2:abcd::1"))
         self.assertNotEqual(network_key("2001:db8:1:2::10"), network_key("2001:db8:1:3::10"))
         self.assertEqual(network_key("::ffff:10.0.0.1"), network_key("10.0.0.1"))
+
+
+class NearbySameDeviceTests(TestCase):
+    async def test_new_tab_replaces_old_tab_of_same_device(self):
+        key = "ab" * 16
+        pc, pc_me = await nearby("10.0.0.9")
+        tab1 = WebsocketCommunicator(app, "/ws/nearby/", headers=[(b"x-forwarded-for", b"10.0.0.9")])
+        await tab1.connect()
+        await tab1.send_to(text_data=json.dumps({"t": "hello", "name": "Calm Whale", "device": "phone", "key": key}))
+        first = await recv(tab1)
+        self.assertEqual((await recv(pc))["peer"]["id"], first["id"])
+        await recv(tab1)  # pc introduces itself
+
+        tab2 = WebsocketCommunicator(app, "/ws/nearby/", headers=[(b"x-forwarded-for", b"10.0.0.9")])
+        await tab2.connect()
+        await tab2.send_to(text_data=json.dumps({"t": "hello", "name": "Calm Whale", "device": "phone", "key": key}))
+        second = await recv(tab2)
+        self.assertEqual(await recv(tab1), {"t": "replaced"})
+        events = [await recv(pc), await recv(pc)]
+        self.assertIn({"t": "leave", "id": first["id"]}, events)
+        self.assertIn(second["id"], [e.get("peer", {}).get("id") for e in events])
+        # the new tab sees the pc, but never its own device
+        self.assertEqual((await recv(tab2))["peer"]["id"], pc_me["id"])
+        self.assertTrue(await tab2.receive_nothing(timeout=0.2))
+        await tab2.disconnect()
+        await pc.disconnect()
